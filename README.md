@@ -131,3 +131,62 @@ python main.py
 ```bash
 python -m unittest discover -s tests
 ```
+
+## 8. Recommender (mini-AMLBID)
+
+A small implementation of the meta-learning AutoML idea in Garouani et
+al. (2022), "Using meta-learning for automated algorithms selection and
+configuration", *Journal of Big Data* 9, 76, doi:
+10.1186/s40537-022-00612-4 — the paper this project mirrors. The full
+AMLBID system searches ~1000 configurations over 400 datasets; this is
+a 1-day, 3rd-year-level version of the same loop: extract dataset
+meta-features, look up a knowledge base of (meta-features → best
+pipeline + performance), and recommend a ranked list of pipelines for a
+new dataset in near-O(1) time, *without* benchmarking every candidate
+on the new data first.
+
+Built (`src/recommender.py`, `recommend.py`):
+- Two strategies from the paper: (a) nearest-neighbour in standardised
+  meta-feature space, ranking pipelines by recorded balanced_accuracy
+  on the most similar slices; (b) a RandomForest meta-model
+  (meta-features → best_model) returning top-3 by predicted probability.
+- `recommend(df, target, top_k=3)` returns rank, model, expected
+  balanced_accuracy from the knowledge base, and a ready-to-fit sklearn
+  pipeline (defaults only, via `src/benchmark.get_candidate_classifiers`).
+- `fit_recommended()` fits the top pipeline on the new data;
+  `export_pipeline()` writes a standalone `recommended_pipeline.py`
+  (the paper's "Script 2" idea) that rebuilds the pipeline, fits on a
+  CSV path, and prints 5-fold CV balanced_accuracy.
+- `src/evaluate_recommender.py` — the file the Technical Methodology
+  Report (section 8.4) refers to as `src/evaluate_meta_model.py` —
+  leave-one-dataset-out evaluation over the knowledge base, with
+  top-1 accuracy, top-3 hit rate, mean regret, and mean recommend
+  time, against majority-class and random baselines.
+- A synthetic industrial demo dataset, `data/demo/predictive_maintenance.csv`
+  (600 rows: temperature / vibration / pressure / rpm / humidity /
+  operating_hours → failure), produced by `scripts/generate_demo_data.py`.
+
+Deliberately left out: no hyperparameter search (no 1000-config search),
+no 400 datasets (15 datasets / 150 slices here), defaults only, and
+5 candidate classifiers instead of the paper's 8.
+
+### Demo
+```bash
+# Honest demo: leave wine out of the knowledge base, like LODO
+python recommend.py --csv data/processed/wine_clean.csv --target target --top-k 3 --exclude-dataset wine
+
+# Industrial demo: recommend, fit and export the top pipeline
+python recommend.py --csv data/demo/predictive_maintenance.csv --target failure --top-k 3 --export recommended_pipeline.py --fit
+python recommended_pipeline.py --csv data/demo/predictive_maintenance.csv --target failure
+```
+
+### Evaluation (LODO, 150 slices, ~10 s on CPU)
+```bash
+python -m src.evaluate_recommender
+```
+Results on 2026-11-29 (also in `reports/recommender_evaluation.csv`):
+`metamodel` top-1 accuracy 0.353, top-3 hit rate 0.753, mean regret
+0.021; `nearest` top-1 0.287, top-3 0.740, mean regret 0.039; random
+top-1 0.147, regret 0.050. The majority-class baseline is near zero
+(top-1 0.007) — the best model is almost entirely dataset-specific,
+which is exactly the problem meta-learning is for.
