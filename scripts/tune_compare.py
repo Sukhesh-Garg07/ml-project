@@ -1,6 +1,6 @@
 """Tuning comparison for the top pick (lab Project 11 style).
 
-Compares default vs grid search vs random search (20 configs) for the
+Compares default vs grid search vs random search (up to 20 configs) for the
 top recommended pipeline on one dataset, all on the same 3-fold CV,
 and prints CV balanced_accuracy, configs tried, and wall time for
 each. Run, for example:

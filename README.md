@@ -4,7 +4,7 @@
 This repository implements the end-to-end preprocessing, data augmentation slicing, base-classifier benchmarking, and meta-dataset compilation pipeline for our automated machine learning (AutoML) algorithm selection project.
 
 The objective of this pipeline is to construct a ready-to-train **meta-dataset** ($M = [X_{\text{meta}} \mid y_{\text{meta}}]$) where:
-- Each row represents a distinct dataset observation (subsample or bootstrap slice).
+- Each row represents a distinct dataset observation (stratified subsample slice).
 - Features ($X_{\text{meta}}$) represent structural, statistical, information-theoretic, and landmarking meta-features.
 - The target label ($y_{\text{meta}}$) represents the empirical winning machine learning algorithm (`best_model`) evaluated under Stratified 5-Fold Cross-Validation on `balanced_accuracy`.
 
@@ -16,7 +16,7 @@ The objective of this pipeline is to construct a ready-to-train **meta-dataset**
 flowchart TD
     A["OpenML-CC18 Benchmarks\n(15 Datasets)"] -->|Acquisition & Caching| B["data/raw/&lt;dataset&gt;.csv & meta JSON"]
     B -->|Refined Preprocessing\nDrop dupes, Drop constant/IDs,\nSanitize infs, Median/Mode Impute| C["data/processed/&lt;dataset&gt;_clean.csv"]
-    C -->|Stratified Subsampling: 0.2, 0.4, 0.6, 0.8, 1.0\n+ 5 Stratified Bootstraps| D["10 Slices per Dataset\n(150 Total Meta-Observations)"]
+    C -->|Stratified Subsampling: 0.2, 0.4, 0.6, 0.8, 1.0\n+ 5 Randomised Stratified Subsamples: 0.3, 0.5, 0.7, 0.85, 0.95| D["10 Slices per Dataset\n(150 Total Meta-Observations)"]
     D -->|Feature Extraction\n(sklearn & pymfe)| E["X_meta: 23 Meta-Features\n(Structural, Statistical, Info, Landmarkers)"]
     D -->|Base-Model Benchmarking\n(5-Fold CV on balanced_accuracy)| F["y_meta: Candidate Classifiers\n(RF, XGB, KNN, LogReg, MLP)"]
     F -->|Performance Logs| G["data/benchmark_results.csv"]
@@ -27,7 +27,7 @@ flowchart TD
 
 ## 2. Benchmark Datasets (OpenML-CC18)
 
-We acquire fifteen diverse classification benchmark datasets from OpenML. Each contributes 10 slices (5 stratified subsamples + 5 stratified bootstraps), for 150 meta-observations in total. OpenML IDs are the ones recorded in `reports/TECHNICAL_METHODOLOGY_REPORT.md` and in `data/raw/*_meta.json`; features and classes below are the values in `data/meta_dataset.csv` (after preprocessing).
+We acquire fifteen diverse classification benchmark datasets from OpenML. Each contributes 10 slices (5 stratified subsamples at fractions 0.2, 0.4, 0.6, 0.8, 1.0 + 5 randomised stratified subsamples at fractions 0.3, 0.5, 0.7, 0.85, 0.95, all without replacement — not bootstraps), for 150 meta-observations in total. OpenML IDs are the ones recorded in `reports/TECHNICAL_METHODOLOGY_REPORT.md` and in `data/raw/*_meta.json`; features and classes below are the values in `data/meta_dataset.csv` (after preprocessing).
 
 | Dataset | OpenML ID | Slices | Features ($D$) | Classes ($C$) |
 | :--- | :---: | :---: | :---: | :---: |
@@ -98,13 +98,13 @@ ml-project/
 ├── data/
 │   ├── raw/                      # Raw OpenML datasets & metadata JSONs
 │   ├── processed/                # Sanitized clean CSVs (imputed, encoded)
-│   ├── benchmark_results.csv     # Complete 5-fold CV evaluation logs (350 evaluations)
-│   └── meta_dataset.csv          # Final compiled meta-dataset (70 x 26, ready to train)
+│   ├── benchmark_results.csv     # Complete 5-fold CV evaluation logs (750 evaluations)
+│   └── meta_dataset.csv          # Final compiled meta-dataset (150 x 26, ready to train)
 ├── src/
 │   ├── __init__.py
 │   ├── acquisition.py            # OpenML dataset fetching & caching
 │   ├── preprocessing.py          # Refined preprocessing & sanitization
-│   ├── slicing.py                # Stratified subsampling & bootstrap slicing
+│   ├── slicing.py                # Stratified subsampling slicing (no bootstraps)
 │   ├── meta_features.py          # Meta-feature extractors (sklearn & pymfe)
 │   ├── benchmark.py              # Candidate base-model 5-fold CV benchmarking
 │   ├── build_meta_dataset.py     # Merges X_meta and y_meta into meta_dataset.csv
@@ -144,8 +144,10 @@ python -m unittest discover -s tests
 
 A small implementation of the meta-learning AutoML idea in Garouani et
 al. (2022), "Using meta-learning for automated algorithms selection and
-configuration", *Journal of Big Data* 9, 76, doi:
-10.1186/s40537-022-00612-4 — the paper this project mirrors. The full
+configuration: an experimental framework for industrial big data",
+*Journal of Big Data* 9, art. 57, 2022, doi:
+10.1186/s40537-022-00612-4 — the paper this project mirrors. AMLBID expands to
+"Automated ML tool for Big Industrial Data". The full
 AMLBID system searches ~1000 configurations over 400 datasets; this is
 a 1-day, 3rd-year-level version of the same loop: extract dataset
 meta-features, look up a knowledge base of (meta-features → best
@@ -166,12 +168,14 @@ Built (`src/recommender.py`, `recommend.py`):
   method (default euclidean; cosine is computed on the standardised
   vectors). The paper notes different distance functions can be used
   to match a new dataset against the knowledge base.
-- `--tune`: tunes only the top-1 pick with 20 random hyperparameter
-  configs, 3-fold CV (`tune_top_pipeline()` in `src/recommender.py`).
+- `--tune`: tunes only the top-1 pick with up to 20 random hyperparameter
+  configs, 3-fold CV (`tune_top_pipeline()` in `src/recommender.py`) —
+  capped by the size of the model's tuning grid, so for LogisticRegression
+  only 3 configs are tried (C in {0.1, 1.0, 10.0}).
   The paper searches 1000+ combinations per classifier — that is far
-  beyond a student project, so this is a 20-config version of the same
+  beyond a student project, so this is an up-to-20-config version of the same
   idea, and it does not always help: on the demo data it picked C=1.0
-  (the default) with CV 0.8198.
+  (the default, one of the three options tried) with CV 0.8198.
 - `--add-to-kb --dataset-name <name>`: after recommending, benchmarks
   the 5 candidates on the new dataset (5-fold CV), extracts its
   meta-features, and appends one row to `data/meta_dataset.csv` and five
@@ -195,8 +199,8 @@ Built (`src/recommender.py`, `recommend.py`):
   (600 rows: temperature / vibration / pressure / rpm / humidity /
   operating_hours → failure), produced by `scripts/generate_demo_data.py`.
 
-Deliberately left out: no 1000-config search (tuning here is 20 random
-configs for the top pick only), no 400 datasets (15 datasets / 150
+Deliberately left out: no 1000-config search (tuning here is up to 20 random
+configs for the top pick only, capped by the grid size), no 400 datasets (15 datasets / 150
 slices here), and 5 candidate classifiers instead of the paper's 8.
 
 ### Demo
@@ -212,7 +216,7 @@ python recommend.py --csv data/processed/wine_clean.csv --target target --top-k 
 python recommend.py --csv data/demo/predictive_maintenance.csv --target failure --top-k 3 --export recommended_pipeline.py --fit
 python recommended_pipeline.py --csv data/demo/predictive_maintenance.csv --target failure
 
-# Tune the top pick (20 random configs, 3-fold CV) and grow the KB
+# Tune the top pick (up to 20 random configs, 3-fold CV) and grow the KB
 python recommend.py --csv data/demo/predictive_maintenance.csv --target failure --top-k 3 --tune
 python recommend.py --csv data/demo/predictive_maintenance.csv --target failure --add-to-kb --dataset-name predictive_maintenance
 ```

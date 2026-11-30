@@ -22,8 +22,8 @@ Two recommendation strategies, both in the paper:
     predicted probability of being a top performer.
 
 Deliberate limits (see README): defaults only unless --tune is used, no
-1000-config search (tuning here is 20 random configs for the top pick
-only), 5 candidate classifiers, and the knowledge base is the 15
+1000-config search (tuning here is up to 20 random configs for the top pick
+only, capped by the grid size), 5 candidate classifiers, and the knowledge base is the 15
 datasets / 150 slices already in data/meta_dataset.csv +
 data/benchmark_results.csv.
 """
