@@ -22,8 +22,8 @@ Two recommendation strategies, both in the paper:
     predicted probability of being a top performer.
 
 Deliberate limits (see README): defaults only unless --tune is used, no
-1000-config search (tuning here is 20 random configs for the top pick
-only), 5 candidate classifiers, and the knowledge base is the 15
+1000-config search (tuning here is up to 20 random configs for the top pick
+only, capped by the grid size), 5 candidate classifiers, and the knowledge base is the 15
 datasets / 150 slices already in data/meta_dataset.csv +
 data/benchmark_results.csv.
 """
@@ -407,6 +407,61 @@ class MiniAMLBIDRecommender:
         pipeline.fit(X, y)
         return pipeline, chosen
 
+    def meta_feature_importance(self, top_n: int = 10) -> List[Dict[str, Any]]:
+        """Top meta-features by importance, from both meta-models.
+
+        Uses sklearn's feature_importances_ only -- no SHAP/LIME. Two
+        columns: the RandomForest meta-model's importance, and the mean
+        importance across the five paper DecisionTrees (one per model).
+        Both columns sum to 1 over all 23 features; the table is sorted
+        by the RandomForest column. Fit the recommender first.
+        """
+        if self._meta_model is None:
+            self.fit()
+        rf = np.asarray(self._meta_model.feature_importances_, dtype=float)
+        paper = np.mean(
+            [tree.feature_importances_ for tree in self._paper_trees.values()],
+            axis=0,
+        )
+        order = np.argsort(rf)[::-1][:top_n]
+        return [
+            {
+                "meta_feature": META_FEATURES[i],
+                "rf_importance": round(float(rf[i]), 4),
+                "paper_importance": round(float(paper[i]), 4),
+            }
+            for i in order
+        ]
+
+
+def plot_meta_feature_importance(
+    rows: List[Dict[str, Any]], path: Path | str
+) -> Path:
+    """Save a horizontal bar chart of the top meta-features."""
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    names = [r["meta_feature"] for r in rows][::-1]
+    rf_vals = [r["rf_importance"] for r in rows][::-1]
+    paper_vals = [r["paper_importance"] for r in rows][::-1]
+    y = np.arange(len(names))
+    fig, ax = plt.subplots(figsize=(8, 5))
+    ax.barh(y - 0.2, rf_vals, height=0.4, label="RandomForest meta-model")
+    ax.barh(y + 0.2, paper_vals, height=0.4, label="Paper DecisionTrees (mean)")
+    ax.set_yticks(y)
+    ax.set_yticklabels(names)
+    ax.set_xlabel("feature importance (sums to 1 over all 23 features)")
+    ax.set_title("Which meta-features matter most to the meta-models?")
+    ax.legend()
+    fig.tight_layout()
+    fig.savefig(path, dpi=150)
+    plt.close(fig)
+    return path
+
 
 # ---------------------------------------------------------------------------
 # Bounded tuning (the paper's "configuration" step, student-scale)
@@ -493,6 +548,107 @@ def tune_top_pipeline(
     tuned["tuned_cv_balanced_accuracy"] = round(float(search.best_score_), 4)
     tuned["tuned_params"] = search.best_params_
     return search.best_estimator_, tuned, float(search.best_score_)
+
+
+def compare_tuning(
+    df: pd.DataFrame,
+    target: str = "target",
+    rank: int = 1,
+    method: str = "nearest",
+    n_iter: int = 20,
+    exclude_dataset: Optional[str] = None,
+    repo_root: Path | str = None,
+    distance: str = "euclidean",
+) -> List[Dict[str, Any]]:
+    """Compare default vs grid search vs random search for the top pick.
+
+    Lab Project 11 style, student-scale: all three use the same
+    3-fold CV on the same data, and each row records the best CV
+    balanced_accuracy, the number of configs tried, and the wall time.
+    Grid search tries every combination in the small grid from
+    _tuning_grid; random search tries n_iter of them. Returns one row
+    per approach, in the order default, grid, random.
+    """
+    import math
+    import time
+
+    from sklearn.model_selection import GridSearchCV
+
+    recommender = MiniAMLBIDRecommender(
+        repo_root=repo_root, exclude_dataset=exclude_dataset
+    ).fit()
+    ranking = recommender.recommend(
+        df, target=target, top_k=max(rank, 1), method=method, distance=distance
+    )
+    chosen = ranking[rank - 1]
+    prepared, _ = prepare_dataframe(df, target)
+    X = prepared.drop(columns=[target]).values.astype(float)
+    y = prepared[target].values.astype(int)
+    cv = StratifiedKFold(n_splits=3, shuffle=True, random_state=42)
+    grid = _tuning_grid(chosen["model"])
+    n_combos = math.prod(len(v) for v in grid.values()) if grid else 1
+
+    rows: List[Dict[str, Any]] = []
+
+    # 1. Defaults: one 3-fold CV of the pipeline exactly as recommended.
+    start = time.perf_counter()
+    default_score = float(
+        np.mean(
+            cross_val_score(
+                chosen["pipeline"], X, y, cv=cv, scoring="balanced_accuracy"
+            )
+        )
+    )
+    rows.append(
+        {
+            "approach": "default",
+            "model": chosen["model"],
+            "configs_tried": 1,
+            "cv_balanced_accuracy": round(default_score, 4),
+            "time_s": round(time.perf_counter() - start, 2),
+            "best_params": {},
+        }
+    )
+
+    # 2. Grid search: every combination in the small grid.
+    start = time.perf_counter()
+    grid_search = GridSearchCV(
+        chosen["pipeline"], param_grid=grid, cv=cv, scoring="balanced_accuracy"
+    )
+    grid_search.fit(X, y)
+    rows.append(
+        {
+            "approach": "grid",
+            "model": chosen["model"],
+            "configs_tried": int(n_combos),
+            "cv_balanced_accuracy": round(float(grid_search.best_score_), 4),
+            "time_s": round(time.perf_counter() - start, 2),
+            "best_params": grid_search.best_params_,
+        }
+    )
+
+    # 3. Random search: n_iter samples from the same grid.
+    start = time.perf_counter()
+    random_search = RandomizedSearchCV(
+        chosen["pipeline"],
+        param_distributions=grid,
+        n_iter=min(n_iter, n_combos),
+        cv=cv,
+        scoring="balanced_accuracy",
+        random_state=42,
+    )
+    random_search.fit(X, y)
+    rows.append(
+        {
+            "approach": "random",
+            "model": chosen["model"],
+            "configs_tried": int(min(n_iter, n_combos)),
+            "cv_balanced_accuracy": round(float(random_search.best_score_), 4),
+            "time_s": round(time.perf_counter() - start, 2),
+            "best_params": random_search.best_params_,
+        }
+    )
+    return rows
 
 
 # ---------------------------------------------------------------------------
