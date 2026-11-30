@@ -146,10 +146,31 @@ new dataset in near-O(1) time, *without* benchmarking every candidate
 on the new data first.
 
 Built (`src/recommender.py`, `recommend.py`):
-- Two strategies from the paper: (a) nearest-neighbour in standardised
+- Three strategies from the paper: (a) nearest-neighbour in standardised
   meta-feature space, ranking pipelines by recorded balanced_accuracy
   on the most similar slices; (b) a RandomForest meta-model
-  (meta-features → best_model) returning top-3 by predicted probability.
+  (meta-features → best_model) returning top-3 by predicted probability;
+  (c) the paper's own meta-model (`--method paper`): one DecisionTree
+  per candidate, predicting whether that candidate is the top performer
+  (1) or not (0), with `class_weight={1: 1, 0: 0.7}` and `criterion='gini'`,
+  ranked by P(top performer). The paper optimises recall of class 1.
+- `--distance euclidean|manhattan|cosine` for the nearest-neighbour
+  method (default euclidean; cosine is computed on the standardised
+  vectors). The paper notes different distance functions can be used
+  to match a new dataset against the knowledge base.
+- `--tune`: tunes only the top-1 pick with 20 random hyperparameter
+  configs, 3-fold CV (`tune_top_pipeline()` in `src/recommender.py`).
+  The paper searches 1000+ combinations per classifier — that is far
+  beyond a student project, so this is a 20-config version of the same
+  idea, and it does not always help: on the demo data it picked C=1.0
+  (the default) with CV 0.8198.
+- `--add-to-kb --dataset-name <name>`: after recommending, benchmarks
+  the 5 candidates on the new dataset (5-fold CV), extracts its
+  meta-features, and appends one row to `data/meta_dataset.csv` and five
+  rows to `data/benchmark_results.csv` — meta-features and scores only,
+  never the raw data (the paper's confidentiality point: the KB holds
+  dataset characteristics, not the data). It refuses if the name is
+  already in the KB, so the same dataset cannot be added twice.
 - `recommend(df, target, top_k=3)` returns rank, model, expected
   balanced_accuracy from the knowledge base, and a ready-to-fit sklearn
   pipeline (defaults only, via `src/benchmark.get_candidate_classifiers`).
@@ -166,27 +187,44 @@ Built (`src/recommender.py`, `recommend.py`):
   (600 rows: temperature / vibration / pressure / rpm / humidity /
   operating_hours → failure), produced by `scripts/generate_demo_data.py`.
 
-Deliberately left out: no hyperparameter search (no 1000-config search),
-no 400 datasets (15 datasets / 150 slices here), defaults only, and
-5 candidate classifiers instead of the paper's 8.
+Deliberately left out: no 1000-config search (tuning here is 20 random
+configs for the top pick only), no 400 datasets (15 datasets / 150
+slices here), and 5 candidate classifiers instead of the paper's 8.
 
 ### Demo
 ```bash
 # Honest demo: leave wine out of the knowledge base, like LODO
 python recommend.py --csv data/processed/wine_clean.csv --target target --top-k 3 --exclude-dataset wine
 
+# The paper's own meta-model, and a different distance
+python recommend.py --csv data/processed/wine_clean.csv --target target --top-k 3 --exclude-dataset wine --method paper
+python recommend.py --csv data/processed/wine_clean.csv --target target --top-k 3 --exclude-dataset wine --distance cosine
+
 # Industrial demo: recommend, fit and export the top pipeline
 python recommend.py --csv data/demo/predictive_maintenance.csv --target failure --top-k 3 --export recommended_pipeline.py --fit
 python recommended_pipeline.py --csv data/demo/predictive_maintenance.csv --target failure
+
+# Tune the top pick (20 random configs, 3-fold CV) and grow the KB
+python recommend.py --csv data/demo/predictive_maintenance.csv --target failure --top-k 3 --tune
+python recommend.py --csv data/demo/predictive_maintenance.csv --target failure --add-to-kb --dataset-name predictive_maintenance
 ```
 
-### Evaluation (LODO, 150 slices, ~10 s on CPU)
+### Evaluation (LODO, 150 slices, ~12 s on CPU)
 ```bash
 python -m src.evaluate_recommender
 ```
-Results on 2026-11-29 (also in `reports/recommender_evaluation.csv`):
+Results on 2026-11-30 (also in `reports/recommender_evaluation.csv`,
+per-dataset breakdown in `reports/recommender_evaluation_per_dataset.csv`):
 `metamodel` top-1 accuracy 0.353, top-3 hit rate 0.753, mean regret
-0.021; `nearest` top-1 0.287, top-3 0.740, mean regret 0.039; random
-top-1 0.147, regret 0.050. The majority-class baseline is near zero
-(top-1 0.007) — the best model is almost entirely dataset-specific,
-which is exactly the problem meta-learning is for.
+0.021; `nearest` top-1 0.287, top-3 0.740, mean regret 0.039;
+`paper` top-1 0.213, top-3 0.680, mean regret 0.029, mean class-1
+recall 0.363; random top-1 0.147, regret 0.050. The majority-class
+baseline is near zero (top-1 0.007) — the best model is almost entirely
+dataset-specific, which is exactly the problem meta-learning is for.
+
+Honest note on the paper method: it scores worse than the RandomForest
+meta-model here. The paper's trees were trained on 400 datasets and
+over 4 million evaluated pipelines; this knowledge base has 15 datasets
+and 150 slices, so a single DecisionTree per model has little to learn
+from — and binary "is it the best?" labels throw away how close the
+other models were. That is the expected result at this scale, not a bug.
