@@ -14,9 +14,11 @@ from pathlib import Path
 
 import pandas as pd
 
+from src.model_metrics import evaluate_model_metrics, plot_confusion_matrix
 from src.recommender import (
     MiniAMLBIDRecommender,
     add_to_knowledge_base,
+    compare_tuning,
     export_pipeline,
     tune_top_pipeline,
 )
@@ -48,6 +50,20 @@ def main() -> None:
         action="store_true",
         help="Tune the top recommended pipeline with 20 random configs "
         "(3-fold CV) instead of using its defaults.",
+    )
+    parser.add_argument(
+        "--tune-compare",
+        action="store_true",
+        help="Compare default vs grid vs random search for the top pick "
+        "(same 3-fold CV) and print CV score and time for each.",
+    )
+    parser.add_argument(
+        "--metrics",
+        action="store_true",
+        help="Report precision/recall/F1 and a confusion matrix for the "
+        "top recommended pipeline (5-fold CV predictions), not just "
+        "balanced_accuracy. Saves the confusion matrix figure under "
+        "reports/figures/.",
     )
     parser.add_argument(
         "--add-to-kb",
@@ -112,6 +128,41 @@ def main() -> None:
         )
         print(f"\nTuned top pick ({tuned['model']}): 3-fold CV balanced_accuracy {cv_score:.4f}")
         print(f"Tuned params: {tuned['tuned_params']}")
+
+    if args.tune_compare:
+        rows = compare_tuning(
+            df,
+            target=args.target,
+            rank=1,
+            method=args.method,
+            exclude_dataset=args.exclude_dataset,
+            distance=args.distance,
+        )
+        print("\nTuning comparison for the top pick (same 3-fold CV):")
+        print(f"{'approach':<10}{'configs':<10}{'CV bal. acc.':<14}{'time (s)':<10}best params")
+        for r in rows:
+            print(
+                f"{r['approach']:<10}{r['configs_tried']:<10}"
+                f"{r['cv_balanced_accuracy']:<14}{r['time_s']:<10}{r['best_params']}"
+            )
+
+    if args.metrics:
+        top = ranking[0]
+        pipeline, _ = recommender.fit_recommended(
+            df, target=args.target, rank=1, method=args.method, distance=args.distance
+        )
+        m = evaluate_model_metrics(df, target=args.target, pipeline=pipeline)
+        print(
+            f"\nTop pick ({top['model']}) — 5-fold CV predictions on this dataset:"
+        )
+        print(f"  precision (macro): {m['precision_macro']:.4f}")
+        print(f"  recall (macro):    {m['recall_macro']:.4f}")
+        print(f"  F1 (macro):        {m['f1_macro']:.4f}")
+        print(f"  balanced_accuracy: {m['balanced_accuracy']:.4f}")
+        print(f"  confusion matrix (rows=true, cols=predicted):\n{m['confusion_matrix']}")
+        cm_path = Path("reports") / "figures" / f"confusion_matrix_{top['model']}.png"
+        plot_confusion_matrix(m, top["model"], cm_path)
+        print(f"  Saved confusion matrix to {cm_path}")
 
     if args.add_to_kb:
         if not args.dataset_name:
